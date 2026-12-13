@@ -1,8 +1,8 @@
 """LLM provider adapters.
 
 * ``OllamaProvider`` (default) - local Ollama server, e.g. ``qwen2.5:3b``.
-* ``OpenAICompatibleProvider`` - any local OpenAI-compatible server (LM Studio,
-  llama.cpp server, vLLM). No paid keys required.
+* ``OpenAICompatibleProvider`` - any OpenAI-compatible server: local (LM Studio,
+  llama.cpp, vLLM) or hosted with a key (e.g. Groq free tier).
 * ``MockProvider`` - deterministic responses for automated tests.
 * ``DisabledProvider`` - LLM switched off.
 
@@ -92,28 +92,62 @@ class OllamaProvider(LLMProvider):
 
 
 class OpenAICompatibleProvider(LLMProvider):
+    """Any OpenAI-compatible server: local (LM Studio, llama.cpp, vLLM) or hosted (e.g. Groq)."""
+
     name = "openai_compatible"
 
-    def __init__(self, base_url: str, model: str, timeout: float):
+    def __init__(self, base_url: str, model: str, timeout: float, api_key: str = "", max_tokens: int = 800):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
+        self.max_tokens = max_tokens
+        self._headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        self._avail_cache: tuple[float, bool, str] = (0.0, False, "")
 
     def available(self) -> bool:
+        ts, ok, _ = self._avail_cache
+        if ts and time.monotonic() - ts < 30:
+            return ok
+        detail = ""
         try:
-            return httpx.get(f"{self.base_url}/models", timeout=2.0).status_code == 200
-        except Exception:
-            return False
+            r = httpx.get(f"{self.base_url}/models", headers=self._headers, timeout=5.0)
+            ok = r.status_code == 200
+            if r.status_code in (401, 403):
+                detail = "API key missing or rejected (check OPENAI_COMPATIBLE_API_KEY)"
+            elif not ok:
+                detail = f"/models returned HTTP {r.status_code}"
+            else:
+                ids = {m.get("id", "") for m in r.json().get("data", [])}
+                if ids and self.model not in ids:
+                    ok, detail = False, f"model '{self.model}' not offered by {self.base_url}"
+        except Exception as exc:
+            ok, detail = False, f"not reachable at {self.base_url} ({type(exc).__name__})"
+        self._avail_cache = (time.monotonic(), ok, detail)
+        return ok
+
+    def status(self) -> dict:
+        ok = self.available()
+        return {"provider": self.name, "model": self.model, "available": ok, "detail": self._avail_cache[2]}
 
     def chat(self, messages: list[dict], *, json_mode: bool = True) -> LLMResponse:
-        body = {"model": self.model, "messages": messages, "temperature": 0.4, "max_tokens": 300}
+        body = {"model": self.model, "messages": messages, "temperature": 0.4, "max_tokens": self.max_tokens}
         if json_mode:
             body["response_format"] = {"type": "json_object"}
         try:
-            r = httpx.post(f"{self.base_url}/chat/completions", json=body, timeout=self.timeout)
+            r = httpx.post(f"{self.base_url}/chat/completions", json=body, headers=self._headers,
+                           timeout=self.timeout)
             r.raise_for_status()
-            return LLMResponse(r.json()["choices"][0]["message"]["content"], self.model, self.name)
+            content = r.json()["choices"][0]["message"].get("content") or ""
+            if not content.strip():
+                raise LLMError("empty completion (raise LLM_MAX_TOKENS for reasoning models)")
+            return LLMResponse(content, self.model, self.name)
+        except LLMError:
+            raise
         except Exception as exc:
+            detail = f"last call failed: {type(exc).__name__}"
+            if isinstance(exc, httpx.HTTPStatusError):
+                detail = f"last call failed: HTTP {exc.response.status_code}"
+            self._avail_cache = (time.monotonic(), False, detail)
             raise LLMError(f"OpenAI-compatible call failed: {exc}") from exc
 
 
@@ -159,7 +193,8 @@ def get_llm_provider() -> LLMProvider:
             _provider = OllamaProvider(s.ollama_base_url, s.ollama_model, s.llm_timeout_seconds)
         elif s.llm_provider == "openai_compatible":
             _provider = OpenAICompatibleProvider(s.openai_compatible_base_url, s.openai_compatible_model,
-                                                 s.llm_timeout_seconds)
+                                                 s.llm_timeout_seconds, s.openai_compatible_api_key,
+                                                 s.llm_max_tokens)
         else:
             _provider = DisabledProvider()
     return _provider
