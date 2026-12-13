@@ -1,0 +1,5 @@
+# Only needed for the production-style setup
+psycopg[binary]>=3.2     # PostgreSQL driver
+pgvector>=0.3            # pgvector SQLAlchemy type (requires the 'vector' extension on the server)
+redis>=5.0               # EVENT_BUS=redis (Redis Streams)
+fakeredis>=2.26          # lets the Redis Streams test run without a Redis server

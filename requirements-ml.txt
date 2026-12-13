@@ -1,0 +1,4 @@
+# Neural semantic embeddings (recommended). Pulls CPU PyTorch (~200 MB).
+# If this fails to install, the app still runs with the offline concept_hash fallback.
+sentence-transformers>=3.3
+torch>=2.6
