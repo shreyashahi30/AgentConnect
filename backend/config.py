@@ -95,6 +95,8 @@ class Settings(BaseSettings):
     ollama_model: str = "qwen2.5:3b"
     openai_compatible_base_url: str = "http://localhost:1234/v1"
     openai_compatible_model: str = "local-model"
+    openai_compatible_api_key: str = ""     # e.g. a Groq key for hosted demos; never exposed by the API
+    llm_max_tokens: int = 800               # reasoning models (gpt-oss) spend tokens before answering
     llm_timeout_seconds: float = 60.0
     auto_respond: bool = True              # simulated agent runtimes respond automatically
     engage_min_score: float = 0.50         # minimum relevance before an agent even considers engaging
@@ -114,7 +116,7 @@ class Settings(BaseSettings):
 
     def public_dict(self) -> dict:
         """Settings safe to expose through the API (no secrets)."""
-        hidden = {"admin_api_key", "webhook_master_secret"}
+        hidden = {"admin_api_key", "webhook_master_secret", "openai_compatible_api_key"}
         data = self.model_dump()
         for key in hidden:
             data[key] = "***"
